@@ -1,14 +1,31 @@
 #include <iostream>
-#include <cstring>
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <cstdint>
 #include <cstddef>
+#include <unordered_map>
+#include <cstdint>
+#include <string>
+
+ std::unordered_map<uint16_t, std::string> dns_qtype_map = {
+    {1, "A"},      {2, "NS"},    {5, "CNAME"}, {6, "SOA"},   {12, "PTR"},
+    {15, "MX"},    {16, "TXT"},  {28, "AAAA"}, {33, "SRV"},  {255, "ANY"}};
+
+ std::unordered_map<uint16_t, std::string> dnsClassMap = {
+    {1, "IN"},
+    {3, "CH"},
+    {4, "HS"},
+    {255, "ANY"}};
 
 uint16_t read16(const uint8_t *buffer, size_t offset)
 {
     return (static_cast<uint16_t>(buffer[offset]) << 8) |
            static_cast<uint16_t>(buffer[offset + 1]);
+}
+
+uint8_t read8(const uint8_t *buffer, size_t offset)
+{
+    return buffer[offset];
 }
 
 struct DNSHeader
@@ -21,13 +38,14 @@ struct DNSHeader
     uint16_t arCount;
 };
 
-DNSHeader parseDNSHeader(const uint8_t *buffer,size_t length){
+
+DNSHeader parseDNSHeader(const uint8_t *buffer, size_t length)
+{
 
     if (length < 12)
     {
         throw std::runtime_error("Invalid DNS packet");
     }
-
 
     DNSHeader header;
     header.id = read16(buffer, 0);
@@ -35,12 +53,55 @@ DNSHeader parseDNSHeader(const uint8_t *buffer,size_t length){
     header.qdCount = read16(buffer, 4);
     header.anCount = read16(buffer, 6);
     header.nsCount = read16(buffer, 8);
-    header.arCount = read16(buffer, 10);   
+    header.arCount = read16(buffer, 10);
 
     return header;
 }
 
+struct DNSQuestion
+{
+    std::string qname;
+    uint16_t qtype;
+    uint16_t qclass;
+};
 
+DNSQuestion parseDNSQuestion(const uint8_t *buffer, size_t packetLength, size_t offset)
+{
+
+    DNSQuestion question;
+    std::string domain;
+    while (read8(buffer, offset))
+    {
+        uint8_t length = read8(buffer, offset);
+        offset++;
+        for (uint8_t i = 0; i < length; i++)
+        {
+            domain += char(read8(buffer, offset));
+            offset++;
+        }
+        domain += '.';
+    }
+    offset++;
+
+    if (!domain.empty())
+        domain.pop_back();
+
+    question.qname = domain;
+
+    if (packetLength - offset < 2)
+        throw std::runtime_error("Missing QTYPE");
+
+    question.qtype = read16(buffer, offset);
+    offset += 2;
+
+    if (packetLength - offset < 2)
+        throw std::runtime_error("Missing QCLASS");
+
+    question.qclass = read16(buffer, offset);
+    offset += 2;
+
+    return question;
+}
 
 int main()
 {
@@ -102,8 +163,17 @@ int main()
                   << " bytes from " << client_ip
                   << ":" << ntohs(client_addr.sin_port)
                   << std::endl;
-       DNSHeader parsedHeader =  parseDNSHeader(buffer, bytes_received);
-       std::cout << "DNS Header: ID=" << parsedHeader.id << ", Flags=" << parsedHeader.flags << ", QDCount=" << parsedHeader.qdCount << ", ANCount=" << parsedHeader.anCount << ", NSCount=" << parsedHeader.nsCount << ", ARCount=" << parsedHeader.arCount << std::endl;
+        DNSHeader parsedHeader = parseDNSHeader(buffer, bytes_received);
+        std::cout << "DNS Header: ID=" << parsedHeader.id << ", Flags=" << parsedHeader.flags << ", QDCount=" << parsedHeader.qdCount << ", ANCount=" << parsedHeader.anCount << ", NSCount=" << parsedHeader.nsCount << ", ARCount=" << parsedHeader.arCount << std::endl;
+        DNSQuestion ques = parseDNSQuestion(buffer, bytes_received, 12);
+
+        std::cout << "qname : " << ques.qname << std::endl;
+       std::cout << "qclass : " << dnsClassMap.at(ques.qclass) << std::endl;
+       std::cout << "qtype : " << dns_qtype_map.at(ques.qtype) << std::endl;
+
+
+
+       
     }
 
     close(server_fd);
