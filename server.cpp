@@ -1,31 +1,34 @@
 #include <iostream>
+#include <array>
 #include <unistd.h>
 #include <arpa/inet.h>
+#include <sys/socket.h>
 #include <cstdint>
 #include <cstddef>
 #include <unordered_map>
-#include <cstdint>
 #include <string>
+#include <vector>
+#include <stdexcept>
+#include <algorithm>
+#include <cctype>
 
-std::unordered_map<uint16_t, std::string> dns_qtype_map = {
-    {1, "A"}, {2, "NS"}, {5, "CNAME"}, {6, "SOA"}, {12, "PTR"}, {15, "MX"}, {16, "TXT"}, {28, "AAAA"}, {33, "SRV"}, {255, "ANY"}};
+const std::unordered_map<uint16_t, std::string> dns_qtype_map = {
+    {1, "A"},
+    {2, "NS"},
+    {5, "CNAME"},
+    {6, "SOA"},
+    {12, "PTR"},
+    {15, "MX"},
+    {16, "TXT"},
+    {28, "AAAA"},
+    {33, "SRV"},
+    {255, "ANY"}};
 
-std::unordered_map<uint16_t, std::string> dnsClassMap = {
+const std::unordered_map<uint16_t, std::string> dnsClassMap = {
     {1, "IN"},
     {3, "CH"},
     {4, "HS"},
     {255, "ANY"}};
-
-uint16_t read16(const uint8_t *buffer, size_t offset)
-{
-    return (static_cast<uint16_t>(buffer[offset]) << 8) |
-           static_cast<uint16_t>(buffer[offset + 1]);
-}
-
-uint8_t read8(const uint8_t *buffer, size_t offset)
-{
-    return buffer[offset];
-}
 
 struct DNSHeader
 {
@@ -37,15 +40,160 @@ struct DNSHeader
     uint16_t arCount;
 };
 
-DNSHeader parseDNSHeader(const uint8_t *buffer, size_t length)
+struct DNSQuestion
+{
+    std::string qname;
+    uint16_t qtype;
+    uint16_t qclass;
+};
+
+struct DNSRecord
+{
+    std::string name;
+    uint16_t type;
+    uint16_t recordClass;
+    uint32_t ttl;
+    std::array<uint8_t, 4> data;
+};
+
+const std::unordered_map<std::string, std::vector<DNSRecord>> dnsDatabase = {
+
+    {"dns.google", {{"dns.google", 1, 1, 300, {8, 8, 8, 8}}, {"dns.google", 1, 1, 300, {8, 8, 4, 4}}}},
+
+    {"one.one.one.one", {{"one.one.one.one", 1, 1, 300, {1, 1, 1, 1}}}},
+
+    {"harshad.local", {{"harshad.local", 1, 1, 300, {192, 168, 1, 10}}}}};
+
+void write8(std::vector<uint8_t> &buffer, uint8_t value)
+{
+    buffer.push_back(value);
+}
+
+void write16(std::vector<uint8_t> &buffer, uint16_t value)
+{
+    buffer.push_back(static_cast<uint8_t>((value >> 8) & 0xFF));
+    buffer.push_back(static_cast<uint8_t>(value & 0xFF));
+};
+
+void write32(std::vector<uint8_t> &buffer, uint32_t value)
+{
+    buffer.push_back(static_cast<uint8_t>((value >> 24) & 0xFF));
+    buffer.push_back(static_cast<uint8_t>((value >> 16) & 0xFF));
+    buffer.push_back(static_cast<uint8_t>((value >> 8) & 0xFF));
+    buffer.push_back(static_cast<uint8_t>(value & 0xFF));
+};
+
+uint8_t read8(const uint8_t *buffer, size_t offset)
+{
+    return buffer[offset];
+}
+
+uint16_t read16(const uint8_t *buffer, size_t offset)
+{
+    return (static_cast<uint16_t>(buffer[offset]) << 8) |
+           static_cast<uint16_t>(buffer[offset + 1]);
+}
+
+void buildDNSHeader(
+    std::vector<uint8_t> &response,
+    const DNSHeader &request,
+    uint16_t answerCount)
+{
+    uint16_t flags = 0;
+
+    flags |= (1 << 15);
+    flags |= (1 << 10);
+    flags |= (request.flags & (1 << 8));
+
+    write16(response, request.id);
+    write16(response, flags);
+    write16(response, request.qdCount);
+    write16(response, answerCount);
+    write16(response, 0);
+    write16(response, 0);
+}
+void buildDNSAnswerRecord(std::vector<uint8_t>
+                              &response,
+                          const DNSRecord &record)
 {
 
-    if (length < 12)
+    write16(response, 0xC00C);
+    write16(response, record.type);
+    write16(response, record.recordClass);
+    write32(response, record.ttl);
+    write16(response, 4);
+    for (int i = 0; i < 4; i++)
     {
-        throw std::runtime_error("Invalid DNS packet");
+        response.push_back(record.data[i]);
     }
+}
+
+std::vector<uint8_t> buildDNSResponse(
+    const uint8_t *requestBuffer,
+    size_t questionEnd,
+    const DNSHeader &request,
+    const std::vector<const DNSRecord *> &answers)
+{
+    int ansCount = answers.size();
+    std::vector<uint8_t> response;
+    buildDNSHeader(response, request, ansCount);
+    response.insert(
+        response.end(),
+        requestBuffer + 12,
+        requestBuffer + questionEnd);
+
+        for (const DNSRecord *record : answers)
+    {
+        buildDNSAnswerRecord(response, *record);
+    }
+    return response;
+}
+
+std::string normalizeDomain(const std::string &domain)
+{
+    std::string result = domain;
+
+    std::transform(
+        result.begin(),
+        result.end(),
+        result.begin(),
+        [](unsigned char c)
+        {
+            return static_cast<char>(std::tolower(c));
+        });
+
+    return result;
+}
+
+std::string getTypeName(uint16_t type)
+{
+    auto it = dns_qtype_map.find(type);
+
+    if (it == dns_qtype_map.end())
+        return "UNKNOWN";
+
+    return it->second;
+}
+
+std::string getClassName(uint16_t recordClass)
+{
+    auto it = dnsClassMap.find(recordClass);
+
+    if (it == dnsClassMap.end())
+        return "UNKNOWN";
+
+    return it->second;
+}
+
+DNSHeader parseDNSHeader(
+    const uint8_t *buffer,
+    size_t length)
+{
+    if (length < 12)
+        throw std::runtime_error("Invalid DNS packet");
 
     DNSHeader header;
+
     header.id = read16(buffer, 0);
     header.flags = read16(buffer, 2);
     header.qdCount = read16(buffer, 4);
@@ -55,13 +203,6 @@ DNSHeader parseDNSHeader(const uint8_t *buffer, size_t length)
 
     return header;
 }
-
-struct DNSQuestion
-{
-    std::string qname;
-    uint16_t qtype;
-    uint16_t qclass;
-};
 
 std::string decodeName(
     const uint8_t *buffer,
@@ -74,6 +215,8 @@ std::string decodeName(
     bool jumped = false;
 
     size_t jumps = 0;
+    size_t expandedLength = 1;
+
     const size_t MAX_JUMPS = 16;
 
     while (true)
@@ -85,13 +228,14 @@ std::string decodeName(
 
         if ((length & 0xC0) == 0xC0)
         {
-            if (position + 1 >= packetLength)
+            if (packetLength - position < 2)
                 throw std::runtime_error("Incomplete compression pointer");
 
             uint16_t pointer = read16(buffer, position);
+
             size_t pointerOffset = pointer & 0x3FFF;
 
-            if (pointerOffset >= packetLength || pointerOffset >= position)
+            if (pointerOffset >= position)
                 throw std::runtime_error("Invalid compression pointer");
 
             if (!jumped)
@@ -124,6 +268,11 @@ std::string decodeName(
         if (length > 63 || length > packetLength - position)
             throw std::runtime_error("Invalid DNS label length");
 
+        expandedLength += length + 1;
+
+        if (expandedLength > 255)
+            throw std::runtime_error("DNS name exceeds maximum length");
+
         for (uint8_t i = 0; i < length; i++)
         {
             domain += static_cast<char>(buffer[position]);
@@ -139,29 +288,88 @@ std::string decodeName(
     return domain;
 }
 
-DNSQuestion parseDNSQuestion(const uint8_t *buffer, size_t packetLength, size_t offset)
+DNSQuestion parseDNSQuestion(
+    const uint8_t *buffer,
+    size_t packetLength,
+    size_t &offset)
 {
+    DNSQuestion question{};
 
-    DNSQuestion question;
+    question.qname = decodeName(
+        buffer,
+        packetLength,
+        offset);
 
-    if (decodeName(buffer, packetLength, offset) == "")
-    {
-        std::cerr << "DNS QUERY NAME CAN'T BE EMPTY";
-        return question;
-    }
-    if (packetLength - offset < 2)
-        throw std::runtime_error("Missing QTYPE");
+    if (offset > packetLength || packetLength - offset < 4)
+        throw std::runtime_error("Incomplete DNS question");
 
     question.qtype = read16(buffer, offset);
     offset += 2;
-
-    if (packetLength - offset < 2)
-        throw std::runtime_error("Missing QCLASS");
 
     question.qclass = read16(buffer, offset);
     offset += 2;
 
     return question;
+}
+
+const std::vector<DNSRecord> *getDNSRecords(
+    const std::string &domain)
+{
+    std::string normalized = normalizeDomain(domain);
+
+    auto it = dnsDatabase.find(normalized);
+
+    if (it == dnsDatabase.end())
+        return nullptr;
+
+    return &it->second;
+}
+
+std::vector<const DNSRecord *> findMatchingRecords(
+    const DNSQuestion &question)
+{
+    std::vector<const DNSRecord *> matchingRecords;
+
+    const auto *records = getDNSRecords(question.qname);
+
+    if (records == nullptr)
+        return matchingRecords;
+
+    for (const auto &record : *records)
+    {
+        if (record.type == question.qtype &&
+            record.recordClass == question.qclass)
+        {
+            matchingRecords.push_back(&record);
+        }
+    }
+
+    return matchingRecords;
+}
+
+void printDNSRecords(
+    const std::vector<const DNSRecord *> &records)
+{
+    if (records.empty())
+    {
+        std::cout << "No matching DNS records found.\n";
+        return;
+    }
+
+    for (const auto *rec : records)
+    {
+        std::cout
+            << "Name: " << rec->name
+            << " | Type: " << getTypeName(rec->type)
+            << " | Class: " << getClassName(rec->recordClass)
+            << " | TTL: " << rec->ttl
+            << " | IP: "
+            << static_cast<int>(rec->data[0]) << "."
+            << static_cast<int>(rec->data[1]) << "."
+            << static_cast<int>(rec->data[2]) << "."
+            << static_cast<int>(rec->data[3])
+            << '\n';
+    }
 }
 
 int main()
@@ -170,67 +378,122 @@ int main()
 
     if (server_fd == -1)
     {
-        std::cerr << "Failed to create socket" << std::endl;
+        perror("socket");
         return 1;
     }
 
-    struct sockaddr_in server_fd_addr = {};
+    sockaddr_in server_addr{};
 
-    server_fd_addr.sin_family = AF_INET;
-    server_fd_addr.sin_addr.s_addr = INADDR_ANY;
-    server_fd_addr.sin_port = htons(5300);
+    server_addr.sin_family = AF_INET;
+    server_addr.sin_addr.s_addr = INADDR_ANY;
+    server_addr.sin_port = htons(5300);
 
-    if (bind(server_fd, (struct sockaddr *)&server_fd_addr,
-             sizeof(server_fd_addr)) == -1)
+    if (bind(
+            server_fd,
+            reinterpret_cast<sockaddr *>(&server_addr),
+            sizeof(server_addr)) == -1)
     {
-        std::cerr << "Failed to bind socket" << std::endl;
+        perror("bind");
         close(server_fd);
         return 1;
     }
 
-    std::cout << "DNS server listening on UDP port 5300..."
-              << std::endl;
+    std::cout << "DNS server listening on UDP port 5300...\n";
 
     while (true)
     {
-        struct sockaddr_in client_addr = {};
+        sockaddr_in client_addr{};
+
         socklen_t client_addr_len = sizeof(client_addr);
 
-        uint8_t buffer[4096] = {};
+        uint8_t buffer[4096]{};
 
         ssize_t bytes_received = recvfrom(
             server_fd,
             buffer,
             sizeof(buffer),
             0,
-            (struct sockaddr *)&client_addr,
+            reinterpret_cast<sockaddr *>(&client_addr),
             &client_addr_len);
 
         if (bytes_received == -1)
         {
-            std::cerr << "Failed to receive datagram" << std::endl;
+            perror("recvfrom");
             continue;
         }
 
-        char client_ip[INET_ADDRSTRLEN];
+        try
+        {
+            size_t packetLength = static_cast<size_t>(bytes_received);
 
-        inet_ntop(
-            AF_INET,
-            &client_addr.sin_addr,
-            client_ip,
-            sizeof(client_ip));
+            char client_ip[INET_ADDRSTRLEN]{};
 
-        std::cout << "Received " << bytes_received
-                  << " bytes from " << client_ip
-                  << ":" << ntohs(client_addr.sin_port)
-                  << std::endl;
-        DNSHeader parsedHeader = parseDNSHeader(buffer, bytes_received);
-        std::cout << "DNS Header: ID=" << parsedHeader.id << ", Flags=" << parsedHeader.flags << ", QDCount=" << parsedHeader.qdCount << ", ANCount=" << parsedHeader.anCount << ", NSCount=" << parsedHeader.nsCount << ", ARCount=" << parsedHeader.arCount << std::endl;
-        DNSQuestion ques = parseDNSQuestion(buffer, bytes_received, 12);
+            inet_ntop(
+                AF_INET,
+                &client_addr.sin_addr,
+                client_ip,
+                sizeof(client_ip));
 
-        std::cout << "qname : " << ques.qname << std::endl;
-        std::cout << "qclass : " << dnsClassMap.at(ques.qclass) << std::endl;
-        std::cout << "qtype : " << dns_qtype_map.at(ques.qtype) << std::endl;
+            std::cout << "\nReceived " << bytes_received
+                      << " bytes from " << client_ip
+                      << ":" << ntohs(client_addr.sin_port)
+                      << '\n';
+
+            DNSHeader header = parseDNSHeader(
+                buffer,
+                packetLength);
+
+            std::cout << "\nDNS Header\n";
+
+            std::cout << "ID: " << header.id << '\n';
+            std::cout << "Flags: " << header.flags << '\n';
+            std::cout << "Questions: " << header.qdCount << '\n';
+            std::cout << "Answers: " << header.anCount << '\n';
+            std::cout << "Authority: " << header.nsCount << '\n';
+            std::cout << "Additional: " << header.arCount << '\n';
+
+            if (header.flags & 0x8000)
+            {
+                std::cout << "Received a DNS response, ignoring.\n";
+                continue;
+            }
+
+            if (header.qdCount != 1)
+            {
+                std::cout << "Unsupported question count.\n";
+                continue;
+            }
+
+            size_t offset = 12;
+
+            DNSQuestion question = parseDNSQuestion(
+                buffer,
+                packetLength,
+                offset);
+
+            std::cout << "\nDNS Question\n";
+
+            std::cout << "Domain: " << question.qname << '\n';
+            std::cout << "Type: " << getTypeName(question.qtype)
+                      << " (" << question.qtype << ")\n";
+
+            std::cout << "Class: " << getClassName(question.qclass)
+                      << " (" << question.qclass << ")\n";
+
+            std::cout << "Question ends at offset: "
+                      << offset << '\n';
+
+            auto matchingRecords = findMatchingRecords(question);
+
+            std::cout << "\nDatabase Results\n";
+
+            printDNSRecords(matchingRecords);
+        }
+        catch (const std::exception &e)
+        {
+            std::cerr << "DNS parsing error: "
+                      << e.what() << '\n';
+        }
     }
 
     close(server_fd);
