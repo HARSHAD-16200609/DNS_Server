@@ -134,7 +134,7 @@ std::vector<uint8_t> buildDNSResponse(
     const DNSHeader &request,
     const std::vector<const DNSRecord *> &answers)
 {
-    int ansCount = answers.size();
+    uint16_t ansCount = static_cast<uint16_t>(answers.size());
     std::vector<uint8_t> response;
     buildDNSHeader(response, request, ansCount);
     response.insert(
@@ -142,7 +142,7 @@ std::vector<uint8_t> buildDNSResponse(
         requestBuffer + 12,
         requestBuffer + questionEnd);
 
-        for (const DNSRecord *record : answers)
+    for (const DNSRecord *record : answers)
     {
         buildDNSAnswerRecord(response, *record);
     }
@@ -488,6 +488,17 @@ int main()
             std::cout << "\nDatabase Results\n";
 
             printDNSRecords(matchingRecords);
+
+
+
+      std::vector<uint8_t> response = buildDNSResponse(buffer,offset,header,matchingRecords);
+            sendto(
+                server_fd,
+                response.data(),
+                response.size(),
+                0,
+                (sockaddr *)&client_addr,
+                client_addr_len);
         }
         catch (const std::exception &e)
         {
