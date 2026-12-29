@@ -7,11 +7,10 @@
 #include <cstdint>
 #include <string>
 
- std::unordered_map<uint16_t, std::string> dns_qtype_map = {
-    {1, "A"},      {2, "NS"},    {5, "CNAME"}, {6, "SOA"},   {12, "PTR"},
-    {15, "MX"},    {16, "TXT"},  {28, "AAAA"}, {33, "SRV"},  {255, "ANY"}};
+std::unordered_map<uint16_t, std::string> dns_qtype_map = {
+    {1, "A"}, {2, "NS"}, {5, "CNAME"}, {6, "SOA"}, {12, "PTR"}, {15, "MX"}, {16, "TXT"}, {28, "AAAA"}, {33, "SRV"}, {255, "ANY"}};
 
- std::unordered_map<uint16_t, std::string> dnsClassMap = {
+std::unordered_map<uint16_t, std::string> dnsClassMap = {
     {1, "IN"},
     {3, "CH"},
     {4, "HS"},
@@ -37,7 +36,6 @@ struct DNSHeader
     uint16_t nsCount;
     uint16_t arCount;
 };
-
 
 DNSHeader parseDNSHeader(const uint8_t *buffer, size_t length)
 {
@@ -65,29 +63,92 @@ struct DNSQuestion
     uint16_t qclass;
 };
 
-DNSQuestion parseDNSQuestion(const uint8_t *buffer, size_t packetLength, size_t offset)
+std::string decodeName(
+    const uint8_t *buffer,
+    size_t packetLength,
+    size_t &offset)
 {
-
-    DNSQuestion question;
     std::string domain;
-    while (read8(buffer, offset))
+
+    size_t position = offset;
+    bool jumped = false;
+
+    size_t jumps = 0;
+    const size_t MAX_JUMPS = 16;
+
+    while (true)
     {
-        uint8_t length = read8(buffer, offset);
-        offset++;
+        if (position >= packetLength)
+            throw std::runtime_error("Unexpected end of DNS packet");
+
+        uint8_t length = read8(buffer, position);
+
+        if ((length & 0xC0) == 0xC0)
+        {
+            if (position + 1 >= packetLength)
+                throw std::runtime_error("Incomplete compression pointer");
+
+            uint16_t pointer = read16(buffer, position);
+            size_t pointerOffset = pointer & 0x3FFF;
+
+            if (pointerOffset >= packetLength || pointerOffset >= position)
+                throw std::runtime_error("Invalid compression pointer");
+
+            if (!jumped)
+            {
+                offset = position + 2;
+                jumped = true;
+            }
+
+            position = pointerOffset;
+
+            if (++jumps > MAX_JUMPS)
+                throw std::runtime_error("Too many compression jumps");
+
+            continue;
+        }
+
+        if ((length & 0xC0) != 0)
+            throw std::runtime_error("Invalid DNS label encoding");
+
+        position++;
+
+        if (length == 0)
+        {
+            if (!jumped)
+                offset = position;
+
+            break;
+        }
+
+        if (length > 63 || length > packetLength - position)
+            throw std::runtime_error("Invalid DNS label length");
+
         for (uint8_t i = 0; i < length; i++)
         {
-            domain += char(read8(buffer, offset));
-            offset++;
+            domain += static_cast<char>(buffer[position]);
+            position++;
         }
+
         domain += '.';
     }
-    offset++;
 
     if (!domain.empty())
         domain.pop_back();
 
-    question.qname = domain;
+    return domain;
+}
 
+DNSQuestion parseDNSQuestion(const uint8_t *buffer, size_t packetLength, size_t offset)
+{
+
+    DNSQuestion question;
+
+    if (decodeName(buffer, packetLength, offset) == "")
+    {
+        std::cerr << "DNS QUERY NAME CAN'T BE EMPTY";
+        return question;
+    }
     if (packetLength - offset < 2)
         throw std::runtime_error("Missing QTYPE");
 
@@ -168,12 +229,8 @@ int main()
         DNSQuestion ques = parseDNSQuestion(buffer, bytes_received, 12);
 
         std::cout << "qname : " << ques.qname << std::endl;
-       std::cout << "qclass : " << dnsClassMap.at(ques.qclass) << std::endl;
-       std::cout << "qtype : " << dns_qtype_map.at(ques.qtype) << std::endl;
-
-
-
-       
+        std::cout << "qclass : " << dnsClassMap.at(ques.qclass) << std::endl;
+        std::cout << "qtype : " << dns_qtype_map.at(ques.qtype) << std::endl;
     }
 
     close(server_fd);
