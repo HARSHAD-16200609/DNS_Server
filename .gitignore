@@ -1,0 +1,28 @@
+# CMake build files
+build/
+cmake-build-*/
+
+# Compiled binaries
+dns_server
+*.o
+*.a
+*.so
+*.out
+
+# CMake generated files
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+
+# IDE configurations
+.vscode/
+.idea/
+
+# Debugging
+core
+core.*
+
+# OS generated files
+.DS_Store
+Thumbs.db
